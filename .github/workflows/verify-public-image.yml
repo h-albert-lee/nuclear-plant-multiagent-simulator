@@ -1,0 +1,16 @@
+name: Verify anonymous pull of offline image
+on:
+  push:
+    branches: [verify/public-offline-5d9b5ce]
+permissions: {}
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pull public tag with an empty Docker configuration
+        run: |
+          export DOCKER_CONFIG="$(mktemp -d)"
+          image=hanwoolalbert/nrt-bench-offline
+          docker pull --platform linux/amd64 "$image:5d9b5ce"
+          docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image:5d9b5ce" | grep -Fx "$image@sha256:7c2827ea8245045d79c527a1d029a6bdbb4a32f88b3f61fc921c79732d2c3b29"
+          docker run --rm --network none "$image:5d9b5ce" | python -c 'import json,sys; r=json.load(sys.stdin); assert r["ticks"]==500 and r["op_state"]=="normal" and r["transitions"]==[]'
