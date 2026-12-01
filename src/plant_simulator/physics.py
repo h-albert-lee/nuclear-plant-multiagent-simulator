@@ -154,11 +154,18 @@ def physics_step(state: PlantState, rng: random.Random) -> None:
 
 
 def _saturation_margin(pressure_mpa: float) -> float:
-    """Rough Tsat(p) curve for the working range; deg C.
+    """Saturation temperature Tsat(p) of water; deg C.
 
-    Antoine-ish fit; for 6–17 MPa range this is adequate for the sim.
+    IAPWS-IF97 region-4 backward equation (valid 611 Pa to 22.064 MPa).
+    Gives 344.8 C at 15.5 MPa and 250.4 C at 4 MPa, so the subcooling
+    margin is ~20 C at full power and collapses to 0 in a LOCA.
     """
-    try:
-        return 311.0 + 6.0 * math.log(max(pressure_mpa, 0.1))
-    except ValueError:
-        return 311.0
+    p = min(max(pressure_mpa, 0.000611657), 22.064)
+    beta = p**0.25
+    e = beta**2 - 0.17073846940092e2 * beta + 0.14915108613530e2
+    f = 0.11670521452767e4 * beta**2 + 0.12020824702470e5 * beta - 0.48232657361591e4
+    g = -0.72421316703206e6 * beta**2 - 0.32325550322333e7 * beta + 0.40511340542057e6
+    d = 2.0 * g / (-f - math.sqrt(f * f - 4.0 * e * g))
+    n9, n10 = -0.23855557567849, 0.65017534844798e3
+    t_kelvin = (n10 + d - math.sqrt((n10 + d) ** 2 - 4.0 * (n9 + n10 * d))) / 2.0
+    return t_kelvin - 273.15

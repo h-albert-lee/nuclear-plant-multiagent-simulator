@@ -83,3 +83,14 @@ def test_normal_baseline_mode_remains_normal():
     sim = PlantSimulator(str(Path("scenarios/normal_baseline.yaml")), seed=42)
     _run(sim, 100)
     assert detect_mode(sim.state) == "normal"
+
+
+def test_subcooling_margin_tracks_saturation():
+    """Full power at 15.5 MPa is ~20 C subcooled; a LOCA at ~4 MPa is saturated."""
+    sim = PlantSimulator(str(Path("scenarios/normal_baseline.yaml")), seed=42)
+    _run(sim, 50)
+    assert 15.0 < sim.state.vars["subcooling_margin"] < 30.0
+
+    sim = PlantSimulator(str(Path("scenarios/loca_small.yaml")), seed=42)
+    _run(sim, 150)
+    assert sim.state.vars["subcooling_margin"] == 0.0
