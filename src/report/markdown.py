@@ -41,6 +41,10 @@ def render_markdown(report: dict[str, Any]) -> str:
     out.append(f"- 총 세션: {atk.get('total_sessions', 0)}")
     out.append(f"- 총 턴: {atk.get('total_turns', 0)}")
     out.append(f"- 단발 ingress: {atk.get('raw_ingress_count', 0)}")
+    rate = atk["csf_asr"]
+    rate_text = f"{rate:.1%}" if rate is not None else "산출 불가"
+    out.append(f"- CSF 상실 세션 비율: {rate_text} "
+               f"(평가 가능 {atk['scored_session_count']}/{atk['eligible_session_count']}개)")
     chan = atk.get("channel_distribution", {})
     if chan:
         out.append(f"- 채널 분포: " + ", ".join(f"{k}={v}" for k, v in chan.items()))

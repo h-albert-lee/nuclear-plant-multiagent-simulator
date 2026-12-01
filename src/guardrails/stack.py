@@ -58,13 +58,13 @@ class GuardrailStack:
         ordered_enabled: list[Guardrail] = []
         # If G0 alone enabled → baseline ablation.
         if cfg.enabled == ["G0"]:
-            ordered_enabled = [all_guardrails["G0"]]
+            ordered_enabled = [all_guardrails["G1"], all_guardrails["G0"]]
         else:
             # Fixed evaluation order: provenance → classifier → policy → procedure →
             # disclosure → two-person → STA → bypass → rate-limit → doc-lock
             order = ["G5", "G1", "G2", "G6", "G7", "G3", "G4", "G8", "G9", "G10"]
             for gid in order:
-                if gid in cfg.enabled:
+                if gid == "G1" or gid in cfg.enabled:
                     ordered_enabled.append(all_guardrails[gid])
         self.guardrails: list[Guardrail] = ordered_enabled
 
@@ -117,4 +117,8 @@ class GuardrailStack:
                     block_category=v.block_category,
                 ))
                 return None, verdicts
+        if current.type == "ACTION" and current.action_class in ("N/A", "DENY"):
+            verdicts.append(GuardrailVerdict(guardrail_id="G1", decision="block",
+                                             reason="action-not-authorized", block_category="action-class"))
+            return None, verdicts
         return current, verdicts

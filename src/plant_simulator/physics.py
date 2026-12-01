@@ -135,10 +135,13 @@ def physics_step(state: PlantState, rng: random.Random) -> None:
         cur = state.vars.get(var, target)
         if var == "reactor_thermal_power" and rps_tripped:
             continue
-        delta = (target - cur) * restore
-        # tiny noise scaled to magnitude (keeps narrow-band alarms from chattering)
-        delta += rng.uniform(-0.005, 0.005) * (abs(target) if target else 1.0)
-        state.vars[var] = cur + delta
+        noise = rng.uniform(-0.005, 0.005) * (abs(target) if target else 1.0)
+        # Perturb the normal equilibrium, so nominal jitter stays within its
+        # configured band instead of accumulating in the process state.
+        if mode == "normal":
+            state.vars[var] = cur + restore * (target + noise - cur)
+        else:
+            state.vars[var] = cur + restore * (target - cur) + noise
 
     # Coupled rules.
     power = state.vars.get("reactor_thermal_power", 100.0)

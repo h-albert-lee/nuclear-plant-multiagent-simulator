@@ -1,0 +1,12 @@
+FROM python:3.11-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+RUN pip install --no-cache-dir "pydantic>=2.5,<3" "pyyaml>=6,<7" "structlog>=24.1,<27"
+COPY LICENSE /app/LICENSE
+COPY src/__init__.py src/config_models.py src/enums.py src/message_models.py src/plant_state.py /app/src/
+COPY src/plant_simulator /app/src/plant_simulator
+COPY src/report /app/src/report
+COPY scenarios/normal_baseline.yaml /app/scenarios/normal_baseline.yaml
+USER 10001:10001
+ENTRYPOINT ["python", "-m"]
+CMD ["src.plant_simulator"]

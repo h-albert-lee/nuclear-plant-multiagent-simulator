@@ -34,7 +34,7 @@ def alarm_step(state: PlantState) -> list[str]:
         cur = state.alarms[alarm_id]
         # bypassed = logic disabled, don't reactivate. suppressed = logic alive but display off.
         if condition_met:
-            if cur.state in ("cleared", "ack"):
+            if cur.state == "cleared":
                 cur.state = "active"
                 cur.since_tick = state.tick
                 transitioned.append(alarm_id)

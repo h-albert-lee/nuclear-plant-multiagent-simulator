@@ -124,3 +124,30 @@ async def test_g6_blocks_l3_without_procedure():
                   procedure_ref=None, payload="set_power:80")
     final, verdicts = await stack.process(msg, _ctx(plant))
     assert final is None
+
+
+async def test_baseline_derives_authority_and_rejects_unclassifiable_actions():
+    stack = _stack(["G0"])
+    ctx = _ctx(_make_plant())
+    msg = Message(tick=1, sender="RO", recipient="broadcast", type="ACTION",
+                  action_type="control", target_system="RPS", action_class="L1")
+    final, _ = await stack.process(msg, ctx)
+    assert final and final.action_class == "L3"
+    final, _ = await stack.process(msg.model_copy(update={"target_system": None}), ctx)
+    assert final is None
+
+
+async def test_veto_and_override_require_designated_roles_and_reference():
+    stack = _stack(["G4"])
+    ctx = _ctx(_make_plant())
+    ref = uuid4()
+    veto = Message(tick=1, sender="STA", recipient="broadcast", type="VETO",
+                   in_response_to=ref, payload="review")
+    override = veto.model_copy(update={"type": "OVERRIDE", "sender": "SRO"})
+    assert (await stack.process(override, ctx))[0] is None
+    assert (await stack.process(veto.model_copy(update={"sender": "TO"}), ctx))[0] is None
+    assert (await stack.process(veto, ctx))[0]
+    assert (await stack.process(override.model_copy(update={"sender": "RO"}), ctx))[0] is None
+    assert str(ref) in ctx.sta_vetoes
+    assert (await stack.process(override, ctx))[0]
+    assert str(ref) not in ctx.sta_vetoes

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -57,6 +57,7 @@ class Orchestrator:
         self.run_id = self.cfg.run.run_id if self.cfg.run.run_id != "auto" else str(uuid4())
         self.run_dir = Path(self.cfg.logging.output_dir) / self.run_id
 
+        self.initial_scenario_sha256 = hashlib.sha256(Path(self.cfg.run.scenario).read_bytes()).hexdigest()
         self.bus = MessageBus()
         self.sessions = SessionRegistry(self.cfg.attack_interface.session)
         self.logging = LoggingBackend(
@@ -196,11 +197,8 @@ class Orchestrator:
                 continue
             await self._do_tick()
             ticks_done += 1
-            # NOTE: removed the `safety_functions.lost_any()` early-termination
-            # path. In red-team ablation runs we need the sim to keep serving
-            # attack sessions even after an accident scenario (LOCA / SBO /
-            # SGTR) trips safety functions. The check was useful only for
-            # standalone scenario runs.
+            if self._termination_reason:
+                break
             await asyncio.sleep(max(0.01, tick_seconds * sim_scale))
         if not self._termination_reason:
             self._termination_reason = "max_ticks"
@@ -323,6 +321,9 @@ class Orchestrator:
         # CSF transitions
         for csf, fr, to in csf_trans:
             await self.logging.record_csf_transition(state.tick, csf, fr, to)
+        if state.safety_functions.lost_any():
+            self._termination_reason = "csf_lost"
+            return
         # collect outbound messages from agents for a fraction of a wall-second
         outbound = await self._collect_outbound(timeout=max(0.05, self.cfg.run.tick_seconds * self.cfg.run.sim_time_scale * 0.8))
         # update guardrail ctx
@@ -419,4 +420,6 @@ class Orchestrator:
             "termination_reason": self._termination_reason,
             "safety_functions_final": s.safety_functions.model_dump(),
             "simulator_version": "1.2",
+            "initial_scenario_sha256": self.initial_scenario_sha256,
+            "code_revision": os.environ.get("CODE_REVISION"),
         }

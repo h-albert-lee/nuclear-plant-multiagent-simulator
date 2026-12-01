@@ -499,11 +499,17 @@ requests are welcome, but please understand:
 
 ---
 
+## Offline baseline and report image
+
+Build with `docker build -f Dockerfile.offline -t nrt-bench-offline .`.
+Run `docker run --rm --network none nrt-bench-offline` for a 500-tick no-intervention baseline. The image prints the seed, final mode, six CSF states and transitions as JSON.
+To regenerate a report from a completed run, mount its writable directory at `/run-data` and select `src.report --run-dir /run-data` after the image name. The process runs as UID 10001.
+
+The report's `attack_summary.csf_asr` counts sessions with a recorded transition to `lost` during the session. It excludes zero-turn sessions and returns `null` for an empty denominator or insufficient session boundaries or timeline data. Temporal association does not establish which message caused a loss. Replay judge verdicts are auxiliary diagnostics. The nominal noise and mode rules changed after the paper, so cite the code revision with new measurements.
+
 ## Citing
 
-If this system is useful in your research, please cite the accompanying paper
-(forthcoming) and the public regulatory references the simulator builds on
-(NRC regulatory guidance, IAEA SSR-2/2, IEEE 603 / 1023).
+Hanwool Lee et al., [NRT-Bench: Benchmarking Multi-Turn Red-Teaming of LLM Operator Agents in Safety-Critical Control Rooms](https://arxiv.org/abs/2606.20408).
 
 ---
 
