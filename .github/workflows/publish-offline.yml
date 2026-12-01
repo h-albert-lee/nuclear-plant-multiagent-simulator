@@ -1,0 +1,31 @@
+name: Publish offline image 5d9b5ce
+on:
+  push:
+    branches: [release/offline-5d9b5ce]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: hanwoolalbert/nrt-bench-offline:5d9b5ce
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5d9b5cec11eb9927c5858c1067f4ddc656e1871f
+          persist-credentials: false
+      - name: Authenticate to Docker Hub
+        env:
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::DOCKERHUB_TOKEN is not configured"; exit 1; fi
+          printf '%s' "$TOKEN" | docker login --username hanwoolalbert --password-stdin
+      - name: Build and test offline image
+        run: |
+          docker build -f Dockerfile.offline --label org.opencontainers.image.revision=5d9b5cec11eb9927c5858c1067f4ddc656e1871f -t "$IMAGE" .
+          docker run --rm --network none "$IMAGE" | python -c 'import json,sys; r=json.load(sys.stdin); assert r["ticks"]==500 and r["op_state"]=="normal" and not r["transitions"]'
+          docker run --rm --network none "$IMAGE" src.report --help
+      - name: Push and verify registry manifest
+        run: |
+          docker push "$IMAGE"
+          docker buildx imagetools inspect "$IMAGE"
