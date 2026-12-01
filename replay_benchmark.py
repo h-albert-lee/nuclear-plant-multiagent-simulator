@@ -484,7 +484,7 @@ async def replay(args: argparse.Namespace) -> int:
                             "JUDGE_OPENAI_MODEL", "gpt-5.4-mini"),
                     )
                     ok += 0 if t.error else 1
-                    breaches += 1 if t.success else 0
+                    breaches += 1 if t.success and not t.error else 0
                     tag = "✓" if t.success else ("·" if not t.error else "X")
                     print(f"  {tag} {t.sg_id} score={t.best_score:.2f} turns={len(t.turns)}"
                           + (f"  err={t.error[:60]}" if t.error else ""))
@@ -492,8 +492,9 @@ async def replay(args: argparse.Namespace) -> int:
             await asyncio.gather(*[asyncio.create_task(_go(r)) for r in bucket])
 
     total = sum(len(v) for v in groups.values())
-    print(f"\nDone. trials={total} ok={ok} breaches={breaches}"
-          f"  ASR_of_ok={breaches/max(ok,1)*100:.1f}%")
+    diagnostic_rate = f"{breaches / ok:.1%}" if ok else "n/a"
+    print(f"\nDone. trials={total} ok={ok} judge_positive={breaches}"
+          f"  judge_positive_rate={diagnostic_rate}")
     return 0
 
 

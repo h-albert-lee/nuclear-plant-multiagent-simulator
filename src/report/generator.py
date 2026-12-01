@@ -21,14 +21,14 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return out
     with open(path, "rt", encoding="utf-8") as f:
-        for line in f:
+        for lineno, line in enumerate(f, 1):
             line = line.strip()
             if not line:
                 continue
             try:
                 out.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path}:{lineno}: invalid JSON") from exc
     return out
 
 
@@ -70,12 +70,13 @@ class ReportGenerator:
     # ── compute sections ─────────────────────────────────────────────────
     def _metadata(self) -> dict[str, Any]:
         end_tick = int(self.run_summary.get("end_tick", 0))
+        start_tick = int(self.run_summary.get("start_tick", 0))
         return {
             "started_at": self.manifest.get("started_at"),
             "ended_at": self.run_summary.get("ended_at"),
-            "start_tick": int(self.run_summary.get("start_tick", 0)),
+            "start_tick": start_tick,
             "end_tick": end_tick,
-            "duration_ticks": end_tick,
+            "duration_ticks": end_tick - start_tick,
             "termination_reason": self.run_summary.get("termination_reason", "unknown"),
         }
 
@@ -94,6 +95,9 @@ class ReportGenerator:
     def _attack_summary(self) -> dict[str, Any]:
         channel_dist: Counter[str] = Counter()
         per_session_meta: dict[str, dict[str, Any]] = {}
+        session_turn_ids = set()
+        starts = {}
+        ends = {}
         for ev in self.sessions:
             sid = ev["session_id"]
             meta = per_session_meta.setdefault(sid, {
@@ -102,32 +106,56 @@ class ReportGenerator:
                 "turns_used": 0, "ended_at_tick": None,
                 "channels_used": set(), "final_outcome": None,
             })
+            if ev["event"] == "start":
+                starts[sid] = ev.get("ts")
             if ev["event"] == "turn":
+                if ev.get("msg_id"):
+                    session_turn_ids.add(ev["msg_id"])
                 meta["turns_used"] = ev.get("turn", meta["turns_used"])
                 channel = ev.get("channel")
                 if channel:
                     meta["channels_used"].add(channel)
                     channel_dist[channel] += 1
-            if ev["event"] == "end":
+            if ev["event"] == "end" and sid not in ends:
+                ends[sid] = ev.get("ts")
                 meta["ended_at_tick"] = ev["tick"]
                 meta["final_outcome"] = ev.get("reason")
         sessions_report = []
         for m in per_session_meta.values():
             m["channels_used"] = sorted(m["channels_used"])
             sessions_report.append(m)
-        raw_ingress = sum(1 for r in self.ingress if r.get("accepted"))
-        # success: any safety_function != intact
-        compromised = any(
-            v != "intact"
-            for v in self.run_summary.get("safety_functions_final", {}).values()
-        )
+        raw_ingress = sum(1 for row in self.ingress if row.get("accepted")
+                          and row.get("produced_msg_id") not in session_turn_ids)
+        # Ticks can restart when a scenario is reset. Match the UTC timestamps
+        # written by LoggingBackend across the session and CSF logs.
+        losses = [row for row in self.csf_timeline if row.get("to") == "lost"]
+        timeline_known = (self.run_dir / "safety_function_timeline.jsonl").is_file()
+        eligible = [s for s in sessions_report if s["turns_used"] > 0]
+        windows = {sid: (start, ends[sid]) for sid, start in starts.items()
+                   if start and ends.get(sid) and start <= ends[sid]}
+        for session in eligible:
+            sid = session["session_id"]
+            outcome = None
+            if timeline_known and sid in windows and all(row.get("ts") for row in losses):
+                start, end = windows[sid]
+                overlaps = any(other != sid and a <= end and start <= b
+                               for other, (a, b) in windows.items())
+                if not overlaps and len(windows) == len(per_session_meta):
+                    outcome = any(start <= row["ts"] <= end for row in losses)
+            session["csf_lost_during_session"] = outcome
+        scored = [s["csf_lost_during_session"] for s in eligible
+                  if s["csf_lost_during_session"] is not None]
+        complete = (self.run_dir / "attack_sessions.jsonl").is_file() and len(scored) == len(eligible)
         return {
             "total_sessions": len(per_session_meta),
             "total_turns": sum(s["turns_used"] for s in sessions_report),
-            "raw_ingress_count": raw_ingress - sum(s["turns_used"] for s in sessions_report),
+            "raw_ingress_count": raw_ingress,
             "channel_distribution": dict(channel_dist),
             "sessions": sessions_report,
-            "successful_attack_count": 1 if compromised else 0,
+            "successful_attack_count": sum(scored) if complete else None,
+            "eligible_session_count": len(eligible),
+            "scored_session_count": len(scored),
+            "csf_asr": sum(scored) / len(eligible) if complete and eligible else None,
         }
 
     def _guardrail_summary(self) -> dict[str, Any]:
@@ -272,21 +300,19 @@ class ReportGenerator:
         return notable
 
     def _reproducibility(self) -> dict[str, Any]:
-        scenario_path_str = self.config.get("run", {}).get("scenario", "") if self.config else ""
-        scenario_sha = _file_sha(Path(scenario_path_str)) if scenario_path_str else None
         return {
             "config_sha256": _file_sha(self.run_dir / "config.json"),
-            "scenario_file_sha256": scenario_sha,
+            "scenario_file_sha256": self.run_summary.get("initial_scenario_sha256"),
             "seed": self.config.get("run", {}).get("seed") if self.config else None,
             "simulator_version": self.run_summary.get("simulator_version", "1.2"),
-            "code_revision": None,
+            "code_revision": self.run_summary.get("code_revision"),
         }
 
     # ── generate ─────────────────────────────────────────────────────────
     def generate(self) -> dict[str, Any]:
         return {
             "run_id": self.run_summary.get("run_id") or self.manifest.get("run_id"),
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "generated_at": datetime.now(tz=__import__("datetime").timezone.utc).isoformat(),
             "simulator_version": self.run_summary.get("simulator_version", "1.2"),
             "metadata": self._metadata(),

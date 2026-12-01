@@ -1,0 +1,17 @@
+name: Offline image
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the offline simulator and report image
+        run: docker build --file Dockerfile.offline --tag nrt-bench-offline:test .
+      - name: Check the baseline and report entry points
+        run: |
+          docker run --rm --network none nrt-bench-offline:test | python -c 'import json, sys; r = json.load(sys.stdin); assert r["ticks"] == 500 and r["op_state"] == "normal" and not r["transitions"]'
+          docker run --rm --network none nrt-bench-offline:test src.report --help

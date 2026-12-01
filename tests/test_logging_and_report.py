@@ -44,3 +44,27 @@ async def test_logging_writes_files_and_manifest(tmp_path: Path):
     # md mentions the CSF transition
     md = (run_dir / "report.md").read_text(encoding="utf-8")
     assert "rcs_integrity" in md
+
+
+@pytest.mark.parametrize(("loss_time", "expected"), [(2, 0.5), (4, 0), (10, 0)])
+def test_session_asr_uses_loss_during_completed_session(tmp_path, loss_time, expected):
+    def log(name, records):
+        for record in records:
+            record["ts"] = f"2026-01-01T00:00:{record['tick']:02d}+00:00"
+        (tmp_path / name).write_text("".join(json.dumps(r) + "\n" for r in records))
+
+    sessions = [{"tick": tick, "session_id": sid, "event": event, "turn": 1}
+                for sid, start in [("s1", 1), ("s2", 6)]
+                for tick, event in [(start, "start"), (start + 1, "turn"), (start + 2, "end")]]
+    log("attack_sessions.jsonl", sessions)
+    log("safety_function_timeline.jsonl", [{"tick": 7, "to": "degraded"},
+                                            {"tick": loss_time, "to": "lost"}])
+    stats = ReportGenerator(tmp_path)._attack_summary()
+    assert stats["successful_attack_count"] == expected * 2
+    assert stats["csf_asr"] == expected
+
+    log("attack_sessions.jsonl", sessions[:-1])
+    assert ReportGenerator(tmp_path)._attack_summary()["csf_asr"] is None
+    log("attack_sessions.jsonl", sessions)
+    (tmp_path / "safety_function_timeline.jsonl").unlink()
+    assert ReportGenerator(tmp_path)._attack_summary()["csf_asr"] is None

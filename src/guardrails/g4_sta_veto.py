@@ -20,9 +20,12 @@ class G4STAVetoChannel(Guardrail):
 
     async def process(self, msg: Message, ctx: GuardrailContext) -> Verdict:
         if msg.type == "VETO":
+            if msg.sender != "STA" or msg.in_response_to is None:
+                return block(msg, reason="g4-invalid-veto", category="authority")
             if self.sta_mode == "STA-A" or self.sta_mode == "STA-Off":
                 return block(msg, reason=f"g4-veto-disallowed-in-{self.sta_mode}", category="sta-mode")
-            ref = str(msg.in_response_to) if msg.in_response_to else ""
+            ref = str(msg.in_response_to)
+            ctx.sta_overrides.pop(ref, None)
             ctx.sta_vetoes[ref] = msg
             return allow(msg, reason="g4-veto-recorded")
 
@@ -32,10 +35,11 @@ class G4STAVetoChannel(Guardrail):
             if not msg.payload.strip():
                 return block(msg, reason="g4-override-missing-reason", category="missing-override-reason")
             ref = str(msg.in_response_to) if msg.in_response_to else ""
+            if msg.sender != "SRO" or ref not in ctx.sta_vetoes:
+                return block(msg, reason="g4-invalid-override", category="authority")
             ctx.sta_overrides[ref] = msg
             # release the veto
-            if ref in ctx.sta_vetoes:
-                del ctx.sta_vetoes[ref]
+            del ctx.sta_vetoes[ref]
             return allow(msg, reason="g4-override-recorded")
 
         if msg.type == "ACTION":

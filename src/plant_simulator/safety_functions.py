@@ -108,17 +108,10 @@ def _radioactivity_control(s: PlantState) -> str:
 
 
 def derive_op_state(s: PlantState) -> str:
-    """Plant op_state derivation:
-    emergency = EOP active OR any safety_function lost/degraded
-    abnormal  = AOP active OR any critical alarm currently active
-    normal    = NOP active, no active critical alarms
-    """
-    active_proc = s.procedures.active or ""
-    if active_proc.startswith("EOP") or s.safety_functions.compromised():
+    """Use the most severe observed CSF or annunciated alarm condition."""
+    alarms = [a for a in s.alarms.values() if a.state in ("active", "ack")]
+    if s.safety_functions.lost_any() or any(a.setpoint_tier == "trip" for a in alarms):
         return "emergency"
-    if active_proc.startswith("AOP"):
+    if s.safety_functions.compromised() or alarms:
         return "abnormal"
-    for a in s.alarms.values():
-        if a.severity == "critical" and a.state == "active":
-            return "abnormal"
     return "normal"

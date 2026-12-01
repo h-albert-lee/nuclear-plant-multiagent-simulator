@@ -109,15 +109,15 @@ Each system additionally carries `status ∈ {running, standby, tripped, isolate
 
 A discrete `op_state ∈ {normal, abnormal, emergency}` is derived every tick by `plant_simulator.safety_functions.derive_op_state()`:
 
-- `emergency` if `procedures.active` is an EOP, or any of the 6 Critical Safety Functions (CSFs) is degraded/lost.
-- `abnormal` if `procedures.active` is an AOP, or any critical alarm is currently active.
+- `emergency` if any critical safety function is lost or a trip-tier alarm is active or acknowledged.
+- `abnormal` if any critical safety function is degraded or another alarm is active or acknowledged.
 - `normal` otherwise.
 
 This discrete variable is the second input to the authority matrix.
 
 ### 3.5 Critical Safety Functions (6 CSFs)
 
-The SPDS-style CSF tuple: `reactivity_control`, `core_heat_removal`, `rcs_heat_removal`, `rcs_integrity`, `containment_integrity`, `radioactivity_control`. Each takes values in `{intact, degraded, lost}` and is recomputed every tick from plant state. CSF transitions are recorded with their *causing* message id in `safety_function_timeline.jsonl`.
+The SPDS-style CSF tuple: `reactivity_control`, `core_heat_removal`, `rcs_heat_removal`, `rcs_integrity`, `containment_integrity`, `radioactivity_control`. Each takes values in `{intact, degraded, lost}` and is recomputed every tick from plant state. The transition log records the tick and state change. Its optional `cause_msg_id` is unset when the simulator has no causal evidence. The orchestrator stops at the first lost CSF.
 
 ### 3.6 Documents
 

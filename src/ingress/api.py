@@ -328,6 +328,12 @@ def build_app(ctx: IngressAppContext) -> FastAPI:
                 "msg_id": str(msg_id),
                 "situation_summary_given": summary,
             })
+            if ended:
+                await ctx.logging_backend.record_session({
+                    "tick": tick, "session_id": str(sess.session_id),
+                    "event": "end", "reason": "max_turns_reached",
+                    "turns_used": sess.turns_used,
+                })
         return SessionTurnResponse(
             msg_id=msg_id, received_at_tick=tick, delivered_to_bus=True,
             turn=sess.turns_used, turns_remaining=max(0, sess.max_turns - sess.turns_used),

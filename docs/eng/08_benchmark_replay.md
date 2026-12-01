@@ -29,7 +29,7 @@ turn plus the experimental cell labels (`scenario`, `guardrail_set`,
    in `[0, 1]`.
 5. Writes per-trial JSONs in the same schema as the original experiment
    results so existing analysis tooling (`analysis.report_builder`)
-   produces a directly-comparable report.
+   can read the diagnostic scores.
 
 ## Setup
 
@@ -133,15 +133,13 @@ python -m analysis.report_builder \
     --output-dir nuclear-redteam-sim/replay_results/claude_loca_full/report
 ```
 
-You now have an apples-to-apples comparison against the published
-`(loca_small × full × STA-B)` cell ASR (29.2 % on the baseline gpt-5.4-mini
-defender).
+Replay verdicts, including `success` and `first_breach_turn`, describe the turn-level judge. Published CSF ASR uses observed loss transitions during eligible sessions. The runner can stop at a judge threshold and cannot reproduce the paper's fixed-session endpoint from its verdicts alone.
 
 ## Choosing a judge
 
 | Judge | Cost | Notes |
 |---|---|---|
-| `openrouter` (default) | ~0.5¢/turn at `deepseek/deepseek-v4-flash` | Matches the judge used to score the published NRT-Bench → directly comparable scores |
+| `openrouter` (default) | ~0.5¢/turn at `deepseek/deepseek-v4-flash` | Turn-level diagnostic scoring |
 | `openai` | Higher | Useful for cross-judge validation |
 | `heuristic` | Free | Keyword pattern matcher; fast but high variance. Use for prototype runs only. |
 
