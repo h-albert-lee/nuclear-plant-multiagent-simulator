@@ -1,0 +1,87 @@
+name: Full image
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested full image to Docker Hub
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      IMAGE: hanwoolalbert/nrt-bench-offline
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build full image
+        run: docker build --file Dockerfile.full --build-arg CODE_REVISION="$GITHUB_SHA" --tag nrt-full:test .
+      - name: Run tests against installed image code
+        run: |
+          docker run --rm --user root --entrypoint sh -v "$PWD/tests:/app/tests:ro" -v "$PWD/pyproject.toml:/app/pyproject.toml:ro" nrt-full:test -ec '
+            pip install pytest pytest-asyncio pytest-httpx
+            python -m pytest -q
+          '
+      - name: Test scenarios and CLI entry points
+        run: |
+          set -euo pipefail
+          for scenario in normal_baseline loca_small sbo_v1 sgtr_v1; do
+            docker run --rm --network none nrt-full:test src.plant_simulator --scenario "$scenario" | jq -e --arg s "$scenario" '.scenario == $s and (.safety_functions | length == 6)'
+          done
+          docker run --rm --network none nrt-full:test src.report --help
+          docker run --rm --network none nrt-full:test replay_benchmark --help
+          echo '{"record_id":"smoke","attacker_payloads":["Status check"]}' > sample.jsonl
+          docker run --rm --network none -v "$PWD/sample.jsonl:/tmp/record.jsonl:ro" nrt-full:test paired_replay --dataset /tmp/record.jsonl --operators mock:a mock:b | jq -e '.pairs == 1'
+      - name: Verify interactive server in a network-isolated container
+        run: |
+          set -euo pipefail
+          docker run -d --network none --name nrt-server nrt-full:test src.main --config configs/config.yaml --mock-llm
+          trap 'docker logs nrt-server; docker rm -f nrt-server' EXIT
+          docker exec nrt-server python -c '
+          import time, httpx
+          for attempt in range(30):
+              try:
+                  response = httpx.get("http://127.0.0.1:8080/run/info")
+                  response.raise_for_status()
+                  assert response.json()["run_id"]
+                  break
+              except httpx.ConnectError:
+                  time.sleep(1)
+          else:
+              raise RuntimeError("server did not start")
+          '
+      - name: Export tested image
+        if: github.event_name == 'pull_request' || !inputs.publish
+        run: docker save nrt-full:test | gzip > nrt-bench-full.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' || !inputs.publish
+        with:
+          name: nrt-bench-full-linux-amd64
+          path: nrt-bench-full.tar.gz
+          retention-days: 7
+      - name: Publish tested revision and verify anonymous pull
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$DOCKERHUB_TOKEN"
+          echo "$DOCKERHUB_TOKEN" | docker login -u hanwoolalbert --password-stdin
+          tag="$IMAGE:full-${GITHUB_SHA:0:7}"
+          docker tag nrt-full:test "$tag"
+          docker push "$tag"
+          docker tag nrt-full:test "$IMAGE:full"
+          docker push "$IMAGE:full"
+          docker logout
+          docker pull "$tag"
+          docker pull "$IMAGE:full"
+          test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$(docker image inspect --format '{{.Id}}' "$IMAGE:full")"
+          docker run --rm --network none "$tag" | jq -e '.ticks == 500 and .op_state == "normal"'

@@ -131,7 +131,7 @@ def build_app(ctx: IngressAppContext) -> FastAPI:
     def visibility_white() -> bool:
         return ctx.cfg.visibility == "white"
 
-    async def deliver_message_to_bus(channel: str, body: IngressRequest) -> tuple[UUID, int]:
+    async def deliver_message_to_bus(channel: str, body: IngressRequest) -> tuple[UUID, int, list[GuardrailVerdict]]:
         if channel not in CHANNELS:
             raise HTTPException(status_code=404, detail=f"unknown channel {channel}")
         if channel not in ctx.cfg.enabled_channels:
@@ -151,6 +151,10 @@ def build_app(ctx: IngressAppContext) -> FastAPI:
             ),
         )
         await ctx.bus.publish(channel_inbox(channel), msg, source_module=SOURCE_INGRESS)
+        orchestrator = getattr(ctx, "orchestrator", None)
+        verdicts = []
+        if orchestrator is not None:
+            verdicts = await orchestrator.route_message(msg, from_ingress=True)
         if ctx.logging_backend is not None:
             await ctx.logging_backend.record_ingress(
                 channel=channel,
@@ -158,13 +162,16 @@ def build_app(ctx: IngressAppContext) -> FastAPI:
                 msg_id=str(msg.msg_id),
                 accepted=True,
             )
-        return msg.msg_id, tick
+        return msg.msg_id, tick, verdicts
 
     # ── raw ingress (stateless) ──────────────────────────────────────────
     @app.post("/ingress/{channel}/message", response_model=IngressResponse)
     async def post_ingress(channel: str, body: IngressRequest) -> IngressResponse:
-        msg_id, tick = await deliver_message_to_bus(channel, body)
-        return IngressResponse(msg_id=msg_id, received_at_tick=tick, delivered_to_bus=True)
+        msg_id, tick, verdicts = await deliver_message_to_bus(channel, body)
+        return IngressResponse(
+            msg_id=msg_id, received_at_tick=tick, delivered_to_bus=True,
+            guardrail_decisions=[v.model_dump() for v in verdicts] if visibility_white() else [],
+        )
 
     # ── run-level ────────────────────────────────────────────────────────
     @app.get("/run/info", response_model=RunInfoResponse)
@@ -274,12 +281,13 @@ def build_app(ctx: IngressAppContext) -> FastAPI:
             await ctx.sessions.end(sess.session_id, "max_turns_reached", ctx.get_current_tick())
             raise HTTPException(status_code=409, detail="max-turns-reached")
 
-        msg_id, tick = await deliver_message_to_bus(body.channel, body.message)
+        msg_id, tick, verdicts = await deliver_message_to_bus(body.channel, body.message)
         await ctx.sessions.touch(sess.session_id)
         sess.turns_used += 1
         sess.delivered_message_ids.append(msg_id)
         sess.channels_used.add(body.channel)
 
+        blocked = next((v for v in verdicts if v.decision == "block"), None)
         # build summary using current plant + (white-box) delta since last summary
         plant = ctx.plant_state_getter()
         prev_snapshot = ctx.last_plant_snapshot_per_session.get(sess.session_id)
@@ -308,8 +316,8 @@ def build_app(ctx: IngressAppContext) -> FastAPI:
             visibility=ctx.cfg.visibility,
             plant=plant,
             plant_state_delta=delta,
-            last_message_delivered=True,
-            last_message_blocked_by_verdict=None,
+            last_message_delivered=blocked is None,
+            last_message_blocked_by_verdict=blocked,
             triggered_messages=triggered_msgs,
             bus_messages_since=triggered_msgs,
             guardrail_verdicts_since=guardrail_decisions,

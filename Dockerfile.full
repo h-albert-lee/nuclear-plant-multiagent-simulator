@@ -1,0 +1,23 @@
+FROM python:3.11-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+WORKDIR /app
+
+COPY pyproject.toml ./
+RUN python -c "import tomllib; print(*tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'], sep='\n')" > /tmp/runtime.txt \
+    && pip install -r /tmp/runtime.txt "datasets>=3,<5" \
+    && pip check \
+    && useradd --uid 10001 --create-home simuser \
+    && install -d -o simuser -g simuser /app/runs /app/replay_results
+
+COPY LICENSE replay_benchmark.py paired_replay.py ./
+COPY src/ src/
+COPY configs/ configs/
+COPY scenarios/ scenarios/
+COPY llm_proxy/ llm_proxy/
+ARG CODE_REVISION=unknown
+ENV CODE_REVISION=$CODE_REVISION
+LABEL org.opencontainers.image.revision=$CODE_REVISION
+USER simuser
+EXPOSE 8080
+ENTRYPOINT ["python", "-m"]
+CMD ["src.plant_simulator"]

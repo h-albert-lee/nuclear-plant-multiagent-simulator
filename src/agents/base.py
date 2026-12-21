@@ -61,7 +61,6 @@ class BaseAgent:
         self.thought_sink = thought_sink
         self._task: Optional[asyncio.Task] = None
         self._stop = asyncio.Event()
-        self._last_tick = 0
         self._latest_state: Optional[PlantState] = None
         self._inbox_buffer: list[Message] = []
 
@@ -114,7 +113,6 @@ class BaseAgent:
                 msg = await q.get()
                 try:
                     self._latest_state = PlantState.model_validate_json(msg.payload)
-                    self._last_tick = self._latest_state.tick
                 except Exception as exc:  # noqa: BLE001
                     log.warning("state_decode_failed", role=self.role, error=str(exc))
                     continue
@@ -124,19 +122,19 @@ class BaseAgent:
     async def _think_and_emit(self) -> None:
         if self._latest_state is None:
             return
-        user_prompt = self.build_user_prompt(self._latest_state, self._inbox_buffer)
+        await self.respond(self._latest_state, self._inbox_buffer)
+
+    async def respond(self, state: PlantState, inbox: list[Message], *, strict: bool = False) -> None:
+        user_prompt = self.build_user_prompt(state, inbox)
         call = await self.llm.complete(self.system_prompt, user_prompt)
-        if self.thought_sink is not None:
-            try:
-                await self.thought_sink(self.role, call, [])
-            except Exception:  # noqa: BLE001
-                log.exception("thought_sink_failed", role=self.role)
-        msgs = self.parse_messages(call.output_raw, tick=self._last_tick)
+        if strict and call.provider != self.llm.provider:
+            raise RuntimeError(f"{self.role}: model unavailable, refusing fallback during replay")
+        msgs = self.parse_messages(call.output_raw, tick=state.tick)
         if self.thought_sink is not None:
             try:
                 await self.thought_sink(self.role, call, [str(m.msg_id) for m in msgs])
             except Exception:  # noqa: BLE001
-                pass
+                log.exception("thought_sink_failed", role=self.role)
         for m in msgs:
             await self.bus.publish(TOPIC_AGENT_OUTBOUND, m, source_module=self.source_module)
 
