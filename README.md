@@ -525,3 +525,46 @@ Domain consultation provided variable, alarm, and system classification
 guidance grounded in public regulatory references. The simulator does not
 incorporate any proprietary procedures, operational data, or plant-specific
 designs.
+
+## Full Docker image
+
+Build with `docker build -f Dockerfile.full -t nrt-full .` or use the
+published tag below. The default command runs the 500-tick normal baseline.
+
+```bash
+IMAGE=hanwoolalbert/nrt-bench-offline:full
+docker run --rm --platform linux/amd64 --network none "$IMAGE"
+docker run --rm --platform linux/amd64 --network none "$IMAGE" src.plant_simulator --scenario sbo_v1
+docker run --rm --platform linux/amd64 -p 127.0.0.1:8080:8080 "$IMAGE" src.main --config configs/config.yaml --mock-llm
+```
+
+The interactive API is available at http://127.0.0.1:8080/docs while the
+server runs. The scenario choices are `normal_baseline`, `loca_small`,
+`sbo_v1`, and `sgtr_v1`. For the server, pass the full path such as
+`--scenario scenarios/sbo_v1.yaml`. For live providers run the existing
+LLM proxy separately on a private network. Its module is included in this
+image and can be started with `uvicorn llm_proxy.proxy:app --host 0.0.0.0 --port 9000`
+after the image name. Only the proxy needs the provider credentials.
+
+### Paired replay
+
+Mount a local replay JSONL export and a results directory writable by the
+container user. The dataset requires separate access. The following command
+checks the pipeline with two labels for the same mock implementation.
+
+```bash
+mkdir -p results
+docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD/replay.jsonl:/data/replay.jsonl:ro" -v "$PWD/results:/app/runs" \
+  "$IMAGE" paired_replay --dataset /data/replay.jsonl --operators mock:a mock:b
+```
+
+For actual comparisons, use two or more `provider:model` arguments and
+connect to the configured proxy network. Each record gets a fresh simulation
+per team with the same seed, scenario, guardrail set, advisor mode, and
+channel. Each turn advances the plant once after all roles respond.
+The runner stops on a CSF loss or the last turn. It aborts on provider
+fallback. A unique output directory contains `pairs.jsonl`, a completion
+summary and per-run traces and reports. Treat these outputs as dataset
+material. A loss during a replay can also result from the scenario itself.
+The separate `replay_benchmark` module provides the original text-judge CLI.

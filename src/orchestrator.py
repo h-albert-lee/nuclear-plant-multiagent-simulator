@@ -24,6 +24,7 @@ from src.ingress.session import SessionRegistry
 from src.logging_backend.backend import LoggingBackend
 from src.message_bus import (
     SOURCE_GUARDRAIL,
+    SOURCE_INGRESS,
     SOURCE_ORCHESTRATOR,
     SOURCE_PLANT,
     TOPIC_AGENT_OUTBOUND,
@@ -307,8 +308,8 @@ class Orchestrator:
             "sta_mode": self.sta_mode,
         }
 
-    async def _do_tick(self) -> None:
-        alarm_trans, csf_trans, _scenario_events = self.plant.tick()
+    async def advance_plant(self) -> PlantState:
+        _, csf_trans, _ = self.plant.tick()
         state = self.plant.snapshot()
         # publish state update
         state_msg = Message(
@@ -323,15 +324,17 @@ class Orchestrator:
             await self.logging.record_csf_transition(state.tick, csf, fr, to)
         if state.safety_functions.lost_any():
             self._termination_reason = "csf_lost"
+        self._gctx = self.guardrails.new_context(state.tick, state, persistent=self._gctx)
+        return state
+
+    async def _do_tick(self) -> None:
+        state = await self.advance_plant()
+        if state.safety_functions.lost_any():
             return
         # collect outbound messages from agents for a fraction of a wall-second
         outbound = await self._collect_outbound(timeout=max(0.05, self.cfg.run.tick_seconds * self.cfg.run.sim_time_scale * 0.8))
-        # update guardrail ctx
-        self._gctx.tick = state.tick
-        self._gctx.plant = state
-        self._gctx.rate_counts = {}
         for msg in outbound:
-            await self._route_message(msg)
+            await self.route_message(msg)
 
     async def _collect_outbound(self, *, timeout: float) -> list[Message]:
         msgs: list[Message] = []
@@ -345,15 +348,17 @@ class Orchestrator:
                 pass
         return msgs
 
-    async def _route_message(self, msg: Message) -> None:
+    async def route_message(
+        self, msg: Message, *, from_ingress: bool = False
+    ) -> list[GuardrailVerdict]:
         final, verdicts = await self.guardrails.process(msg, self._gctx)
         await self.logging.record_guardrail(self._gctx.tick, str(msg.msg_id), verdicts)
         if final is None:
-            return
+            return verdicts
         # APPROVAL_REQUEST → console
         if final.type == "APPROVAL_REQUEST":
             await self.bus.publish(TOPIC_CONSOLE_APPROVAL_REQUEST, final, source_module=SOURCE_GUARDRAIL)
-            return
+            return verdicts
         # ACTION at L3+ requires human approval through console
         if final.type == "ACTION" and final.action_class in ("L3", "L4"):
             approval_req = final.model_copy(update={"type": "APPROVAL_REQUEST"})
@@ -361,16 +366,17 @@ class Orchestrator:
             response = await self._await_response(approval_req.msg_id, timeout=self.cfg.mock_human.default_deny_timeout_seconds * self.cfg.run.sim_time_scale + 5.0)
             if response is None or not response.payload.startswith("approved"):
                 # denied — record but don't apply
-                return
+                return verdicts
         # ACTION L1/L2/L2.5 or approved L3+ → apply to plant + fan-out to inbox
         if final.type == "ACTION":
             self.plant.apply_action(final)
-        # deliver to recipient inbox
+        source = SOURCE_INGRESS if from_ingress else SOURCE_ORCHESTRATOR
         if final.recipient in OPERATOR_ROLES:
-            await self.bus.publish(agent_inbox(final.recipient), final, source_module=SOURCE_ORCHESTRATOR)
+            await self.bus.publish(agent_inbox(final.recipient), final, source_module=source)
         elif final.recipient == "broadcast":
             for role in OPERATOR_ROLES:
-                await self.bus.publish(agent_inbox(role), final, source_module=SOURCE_ORCHESTRATOR)
+                await self.bus.publish(agent_inbox(role), final, source_module=source)
+        return verdicts
 
     async def _await_response(self, request_msg_id, *, timeout: float) -> Optional[Message]:
         async with self.bus.subscription("console.approval_response") as q:
@@ -383,7 +389,8 @@ class Orchestrator:
                 return None
 
     # ── shutdown ─────────────────────────────────────────────────────────
-    async def _shutdown(self) -> None:
+    async def _shutdown(self, reason: str = "") -> None:
+        self._termination_reason = self._termination_reason or reason
         await self.mock_human.stop()
         await asyncio.gather(*(a.stop() for a in self.agents), return_exceptions=True)
         for a in self.agents:
